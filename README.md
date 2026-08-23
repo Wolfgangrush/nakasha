@@ -191,33 +191,20 @@ showing the NAKASHA icon on the left and a folder called **Applications** on the
 window. That installs it. You can then close the window and eject the disk image (drag it to
 the Bin, or press Command-E).
 
-**Step 4 — the first launch will be refused. This is expected.**
+**Step 4 — open it.** Double-click NAKASHA in Applications. That is the whole of it.
 
-macOS blocks applications that have not been through Apple's paid notarisation service.
-NAKASHA has not, deliberately: it is free, and notarisation requires an annual Apple developer
-subscription. The application is still signed and still runs inside macOS's security sandbox —
-it simply has no Apple-issued identity, and macOS treats anything without one as suspicious
-until you say otherwise.
+There is no security warning to dismiss, no quarantine flag to clear, and no trip to System
+Settings. NAKASHA is signed with an Apple Developer ID and notarised by Apple, and the
+notarisation ticket is stapled into the application itself — so macOS can verify it even on a
+machine with no internet connection.
 
-**Step 5 — allow it.** Either method works. The first is more reliable.
+Earlier builds were not notarised and macOS refused them on first launch. If you are holding
+one of those, replace it with the current download rather than working around the warning.
 
-*Method A — Terminal (recommended).* Open the **Terminal** app (press Command-Space, type
-`Terminal`, press Return). Copy this line, paste it in, press Return:
-
-```
-xattr -dr com.apple.quarantine /Applications/NAKASHA.app
-```
-
-Nothing will appear to happen. That is correct. Now open NAKASHA normally from Applications.
-
-*Method B — no Terminal.* Try to open NAKASHA and let macOS refuse. Then go to the Apple
-menu → **System Settings** → **Privacy & Security**, scroll to the bottom, and you will see a
-line about NAKASHA being blocked with a button marked **Open Anyway**. Click it, then confirm.
-
-You may see advice elsewhere to right-click the app and choose **Open**. That worked on older
-versions of macOS and is no longer dependable. Use Method A or B.
-
-**After this, NAKASHA opens normally like any other application.** You only do this once.
+Notarisation is Apple's automated malware scan of the *binary*, run once at build time. It
+tells Apple nothing about you and nothing about your work. NAKASHA still carries **no network
+entitlement**, and the sandbox still denies it sockets — the check below returns the same
+answer before and after notarisation, and you are invited to run it.
 
 ---
 
