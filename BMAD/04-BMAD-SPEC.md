@@ -1,4 +1,4 @@
-<!-- Section list VERBATIM from brain/BMAD_DISCIPLINE.md §THE BMAD-SPEC.md TEMPLATE,
+<!-- Section list VERBATIM from the publisher's build-discipline document, §THE BMAD-SPEC.md TEMPLATE,
      locked 2026-06-07. This is file 04 of NAKASHA; it carries the falsifier and the
      cut-over criterion that the six-file workflow has no slot for. -->
 
