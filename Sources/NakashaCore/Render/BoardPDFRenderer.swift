@@ -377,102 +377,178 @@ private final class TableDriver {
         return topY - headerRowHeight
     }
 
-    /// Draws a full row. Returns the new top y after drawing.
-    /// If `remainingHeight` is less than the row's needed height, returns nil — caller must
-    /// either start a new page or, for a single oversize row, split it.
+    /// Draws a full row (or its first chunk if taller than the space remaining on the page).
     @discardableResult
-    func drawRow(_ row: BoardRow, atTopY topY: CGFloat, bandIndex: Int) -> (newTopY: CGFloat, didSplit: Bool, didDrawAll: Bool) {
-        let cols = columnWidths()
-        let printable = mediaBox.width - marginLeft - marginRight
-        let rowHeight = computeRowHeight(row: row, cols: cols, maxHeight: .greatestFiniteMagnitude)
-        let availableHeight = topY - bottomY()
-
-        // Alternating row shading
-        if bandIndex % 2 == 0 {
-            ctx.setFillColor(CGColor(gray: 0.97, alpha: 1.0))
-            ctx.fill(CGRect(x: marginLeft, y: topY - rowHeight, width: printable, height: rowHeight))
-        }
-
-        if rowHeight <= availableHeight {
-            drawRowCells(row: row, cols: cols, atTopY: topY, rowHeight: rowHeight)
-            return (topY - rowHeight, false, true)
-        }
-
-        // Row too tall — split across pages.
-        // Draw as much as fits, then continue on next page.
-        let yCursor = topY
-        let pageHeight = availableHeight  // fit-on-page budget
-        // Strategy: keep drawing partial frames until all cells are exhausted.
-        // Cells are independent; we iterate per cell using CTFramesetter.
-        // For simplicity, render each cell's full content starting at yCursor and let
-        // CGContext clip to the page rect; then move to next page and render remainder
-        // by re-framesetting with an offset (we approximate via successive draws per cell).
-        // To keep this robust we use a conservative approach: draw the row with clipping
-        // to the page bottom, then on next page draw the row again starting from where
-        // it left off using a vertical character offset.
-
-        // Implement row-split by clipping draw to bottom of page and recording consumedHeight.
-        let firstChunkHeight = pageHeight
-        ctx.saveGState()
-        ctx.clip(to: CGRect(x: marginLeft, y: bottomY(),
-                            width: printable,
-                            height: firstChunkHeight))
-        drawRowCells(row: row, cols: cols, atTopY: yCursor, rowHeight: rowHeight, splitOffsetY: 0)
-        ctx.restoreGState()
-
-        // Now estimate remaining to render on subsequent pages.
-        let remaining = rowHeight - firstChunkHeight
-        // The caller handles pagination by repeating the row.
-        _ = remaining  // suppress unused warning
-        return (bottomY(), true, false)
+    func drawRow(_ row: BoardRow, atTopY topY: CGFloat, bandIndex: Int) -> (newTopY: CGFloat, didSplit: Bool, nextOffsetY: CGFloat) {
+        let res = drawRowChunk(row, fromOffsetY: 0, atTopY: topY, bandIndex: bandIndex)
+        return (res.newTopY, !res.done, res.nextOffsetY)
     }
 
-    /// Continue drawing a previously-split row starting at `offsetY` from the row's top.
-    func drawRowContinuation(_ row: BoardRow, fromOffsetY offsetY: CGFloat, atTopY topY: CGFloat) -> (newTopY: CGFloat, done: Bool) {
-        let cols = columnWidths()
-        let rowHeight = computeRowHeight(row: row, cols: cols, maxHeight: .greatestFiniteMagnitude)
-        let remaining = rowHeight - offsetY
-        let available = topY - bottomY()
-        if remaining <= available {
-            drawRowCells(row: row, cols: cols, atTopY: topY, rowHeight: rowHeight, splitOffsetY: offsetY)
-            return (topY - remaining, true)
-        } else {
-            let chunk = available
-            ctx.saveGState()
-            ctx.clip(to: CGRect(x: marginLeft, y: bottomY(),
-                                width: mediaBox.width - marginLeft - marginRight,
-                                height: chunk))
-            drawRowCells(row: row, cols: cols, atTopY: topY, rowHeight: rowHeight, splitOffsetY: offsetY)
-            ctx.restoreGState()
-            return (bottomY(), false)
-        }
+    /// Continue drawing a previously-split row starting at `offsetY` in text space.
+    func drawRowContinuation(_ row: BoardRow, fromOffsetY offsetY: CGFloat, atTopY topY: CGFloat) -> (newTopY: CGFloat, done: Bool, nextOffsetY: CGFloat) {
+        return drawRowChunk(row, fromOffsetY: offsetY, atTopY: topY, bandIndex: nil)
     }
 
-    private func drawRowCells(row: BoardRow,
-                              cols: [(spec: ColumnSpec, width: CGFloat, x: CGFloat)],
+    private struct WrappedCellLayout {
+        let lines: [CTLine]
+        let origins: [CGPoint]
+        let lineBounds: [(top: CGFloat, baseline: CGFloat, bottom: CGFloat)]
+        var maxBottom: CGFloat { lineBounds.last?.bottom ?? 0 }
+    }
+
+    private func layoutWrappedCell(text: String, width: CGFloat, alignment: CTTextAlignment) -> WrappedCellLayout {
+        guard !text.isEmpty, width > 1 else {
+            return WrappedCellLayout(lines: [], origins: [], lineBounds: [])
+        }
+        let attr = NSMutableAttributedString(string: text)
+        attr.addAttribute(kCTFontAttributeName as NSAttributedString.Key, value: bodyFont,
+                          range: NSRange(location: 0, length: attr.length))
+        attr.addAttribute(kCTForegroundColorAttributeName as NSAttributedString.Key, value: CGColor.black,
+                          range: NSRange(location: 0, length: attr.length))
+        let para = NSMutableParagraphStyle()
+        para.alignment = nsAlignment(alignment)
+        para.lineBreakMode = .byWordWrapping
+        attr.addAttribute(kCTParagraphStyleAttributeName as NSAttributedString.Key,
+                          value: para, range: NSRange(location: 0, length: attr.length))
+
+        let framesetter = CTFramesetterCreateWithAttributedString(attr)
+        let constraint = CGSize(width: width, height: .greatestFiniteMagnitude)
+        let suggested = CTFramesetterSuggestFrameSizeWithConstraints(
+            framesetter, CFRangeMake(0, 0), nil, constraint, nil
+        )
+        let layoutHeight = ceil(suggested.height) + 4
+        let path = CGPath(rect: CGRect(x: 0, y: 0, width: width, height: layoutHeight), transform: nil)
+        let frame = CTFramesetterCreateFrame(framesetter, CFRangeMake(0, 0), path, nil)
+
+        guard let lines = CTFrameGetLines(frame) as? [CTLine], !lines.isEmpty else {
+            return WrappedCellLayout(lines: [], origins: [], lineBounds: [])
+        }
+        var origins = [CGPoint](repeating: .zero, count: lines.count)
+        CTFrameGetLineOrigins(frame, CFRangeMake(0, 0), &origins)
+
+        var bounds: [(top: CGFloat, baseline: CGFloat, bottom: CGFloat)] = []
+        bounds.reserveCapacity(lines.count)
+        for i in 0..<lines.count {
+            var ascent: CGFloat = 0
+            var descent: CGFloat = 0
+            var leading: CGFloat = 0
+            CTLineGetTypographicBounds(lines[i], &ascent, &descent, &leading)
+            let baseline = layoutHeight - origins[i].y
+            bounds.append((top: baseline - ascent, baseline: baseline, bottom: baseline + descent))
+        }
+        // CoreText can place the first line's baseline slightly higher than `ascent`
+        // (e.g. via origin rounding), making its top negative. Shift bounds down so
+        // the first line sits at offset >= 0 inside the cell clip rect and is never skipped.
+        let topShift = max(0, -(bounds.map(\.top).min() ?? 0))
+        if topShift > 0 {
+            for i in 0..<bounds.count {
+                bounds[i].top += topShift
+                bounds[i].baseline += topShift
+                bounds[i].bottom += topShift
+            }
+        }
+        return WrappedCellLayout(lines: lines, origins: origins, lineBounds: bounds)
+    }
+
+    private func drawRowChunk(_ row: BoardRow,
+                              fromOffsetY offsetY: CGFloat,
                               atTopY topY: CGFloat,
-                              rowHeight: CGFloat,
-                              splitOffsetY: CGFloat = 0) {
+                              bandIndex: Int?) -> (newTopY: CGFloat, done: Bool, nextOffsetY: CGFloat) {
+        let cols = columnWidths()
         let printable = mediaBox.width - marginLeft - marginRight
+        let available = topY - bottomY()
+        let layouts = cols.map {
+            layoutWrappedCell(text: cellText(for: $0.spec, row: row),
+                              width: $0.width - 2 * cellPaddingX,
+                              alignment: $0.spec.align)
+        }
+
+        let eps: CGFloat = 0.01
+        let maxTextBottom = layouts.map(\.maxBottom).max() ?? 0
+        let maxBottomInText = offsetY + max(0, available - cellPaddingY)
+
+        let boxHeight: CGFloat
+        let cutoff: CGFloat?
+        let done: Bool
+        let nextOffsetY: CGFloat
+
+        let rowHeight = offsetY == 0
+            ? computeRowHeight(row: row, cols: cols, maxHeight: .greatestFiniteMagnitude)
+            : 0
+
+        if offsetY == 0 && rowHeight <= available {
+            boxHeight = rowHeight
+            cutoff = nil
+            done = true
+            nextOffsetY = 0
+        } else if maxTextBottom <= maxBottomInText {
+            let remainingText = max(0, maxTextBottom - offsetY)
+            boxHeight = min(available, max(18, remainingText + 2 * cellPaddingY))
+            cutoff = nil
+            done = true
+            nextOffsetY = 0
+        } else {
+            var minOverflowTop: CGFloat? = nil
+            for layout in layouts {
+                for b in layout.lineBounds where b.top >= offsetY - eps {
+                    if b.bottom > maxBottomInText {
+                        minOverflowTop = min(minOverflowTop ?? b.top, b.top)
+                        break
+                    }
+                }
+            }
+            var resolvedCutoff = minOverflowTop ?? maxTextBottom
+            if resolvedCutoff <= offsetY + eps {
+                // Ensure forward progress if available space is shorter than a single line.
+                var forcedBottom: CGFloat = offsetY + 1
+                for layout in layouts {
+                    if let b = layout.lineBounds.first(where: { $0.top >= offsetY - eps }) {
+                        forcedBottom = max(forcedBottom, b.bottom)
+                    }
+                }
+                resolvedCutoff = forcedBottom
+            }
+            boxHeight = available
+            cutoff = resolvedCutoff
+            done = false
+            nextOffsetY = resolvedCutoff
+        }
+
+        // Alternating row shading (clipped to this page's boxHeight)
+        if let bandIndex = bandIndex, bandIndex % 2 == 0 {
+            ctx.setFillColor(CGColor(gray: 0.97, alpha: 1.0))
+            ctx.fill(CGRect(x: marginLeft, y: topY - boxHeight, width: printable, height: boxHeight))
+        }
+
         // Grid
         ctx.setStrokeColor(palette.rule)
         ctx.setLineWidth(0.25)
-        ctx.stroke(CGRect(x: marginLeft, y: topY - rowHeight,
-                          width: printable, height: rowHeight))
+        ctx.stroke(CGRect(x: marginLeft, y: topY - boxHeight, width: printable, height: boxHeight))
 
-        for col in cols {
-            let text = cellText(for: col.spec, row: row)
-            let cellRect = CGRect(x: col.x + cellPaddingX,
-                                  y: topY - rowHeight + cellPaddingY,
-                                  width: col.width - 2*cellPaddingX,
-                                  height: rowHeight - 2*cellPaddingY)
-            drawCellWrapped(text: text,
-                            font: bodyFont,
-                            color: .black,
-                            cellRect: cellRect,
-                            alignment: col.spec.align,
-                            splitOffsetY: splitOffsetY)
+        let textTopY = topY - cellPaddingY
+        for (col, layout) in zip(cols, layouts) {
+            guard !layout.lines.isEmpty else { continue }
+            let cellMinX = col.x + cellPaddingX
+            let cellWidth = col.width - 2 * cellPaddingX
+            let cellClipRect = CGRect(x: cellMinX,
+                                      y: topY - boxHeight,
+                                      width: cellWidth,
+                                      height: max(0, boxHeight - cellPaddingY))
+            ctx.saveGState()
+            ctx.clip(to: cellClipRect)
+            ctx.textMatrix = .identity
+            for i in 0..<layout.lines.count {
+                let b = layout.lineBounds[i]
+                if b.top < offsetY - eps { continue }
+                if let cutoff = cutoff, b.top >= cutoff - eps { break }
+                let baselineY = textTopY - (b.baseline - offsetY)
+                ctx.textPosition = CGPoint(x: cellMinX + layout.origins[i].x, y: baselineY)
+                CTLineDraw(layout.lines[i], ctx)
+            }
+            ctx.restoreGState()
         }
+
+        return (topY - boxHeight, done, nextOffsetY)
     }
 
     // MARK: - Text drawing helpers
@@ -495,41 +571,6 @@ private final class TableDriver {
     func drawCellText(string: String, font: CTFont, color: CGColor,
                       x: CGFloat, y: CGFloat, width: CGFloat, alignment: CTTextAlignment) {
         drawText(string: string, font: font, color: color, x: x, y: y, width: width, alignment: alignment)
-    }
-
-    /// CoreText word-wrap inside a rect. `splitOffsetY` lets us render only the portion of
-    /// the text whose visual baseline lies >= offsetY from the cell top (used to continue a
-    /// split row on the next page). We achieve this by clipping the cell rect and translating.
-    func drawCellWrapped(text: String, font: CTFont, color: CGColor,
-                         cellRect: CGRect, alignment: CTTextAlignment,
-                         splitOffsetY: CGFloat = 0) {
-        let attr = NSMutableAttributedString(string: text)
-        attr.addAttribute(kCTFontAttributeName as NSAttributedString.Key, value: font,
-                          range: NSRange(location: 0, length: attr.length))
-        attr.addAttribute(kCTForegroundColorAttributeName as NSAttributedString.Key, value: color,
-                          range: NSRange(location: 0, length: attr.length))
-        let para = NSMutableParagraphStyle()
-        para.alignment = nsAlignment(alignment)
-        para.lineBreakMode = .byWordWrapping
-        attr.addAttribute(kCTParagraphStyleAttributeName as NSAttributedString.Key,
-                          value: para, range: NSRange(location: 0, length: attr.length))
-
-        let drawRect = CGRect(x: cellRect.minX,
-                              y: cellRect.minY - splitOffsetY,
-                              width: cellRect.width,
-                              height: cellRect.height)
-
-        let path = CGPath(rect: drawRect, transform: nil)
-        let framesetter = CTFramesetterCreateWithAttributedString(attr)
-        let frame = CTFramesetterCreateFrame(framesetter, CFRangeMake(0, 0), path, nil)
-
-        // CoreText draws with origin at the *bottom-left* of the rect; our rect is in CG
-        // coordinates (PDF page is bottom-left origin) so it lines up directly.
-        ctx.saveGState()
-        // Clipping keeps text from leaking outside the cell.
-        ctx.clip(to: cellRect)
-        CTFrameDraw(frame, ctx)
-        ctx.restoreGState()
     }
 
     /// Draw ONE line of text with its baseline at `y`.
@@ -650,6 +691,32 @@ private final class PagePrinter {
 
     init(driver: TableDriver) { self.driver = driver }
 
+    private func drainPendingContinuation() {
+        while let cont = pendingContinuationOf {
+            // A page is started HERE, once, and only when there is no useful room left.
+            // The previous version also started one at the foot of the loop, so when the
+            // remainder happened to finish exactly on a boundary the document ended with a
+            // page containing column headers and nothing else.
+            if topY - driver.bottomY() < 24 {
+                driver.endPage(pageNumber: pageNumber)
+                pageNumber += 1
+                driver.beginPage(pageNumber: pageNumber)
+                topY = driver.topY(pageHasTitle: false)
+                topY = driver.drawHeaderRow(atTopY: topY)
+            }
+            let res = driver.drawRowContinuation(cont,
+                                                 fromOffsetY: pendingContinuationOffsetY,
+                                                 atTopY: topY)
+            topY = res.newTopY
+            if res.done {
+                pendingContinuationOf = nil
+                pendingContinuationOffsetY = 0
+            } else {
+                pendingContinuationOffsetY = res.nextOffsetY
+            }
+        }
+    }
+
     func printAll() throws {
         driver.beginPage(pageNumber: 1)
         pageNumber = 1
@@ -661,36 +728,9 @@ private final class PagePrinter {
         var lastCourt: String? = nil
         var lastSection: String? = nil
 
-        // If a row is split, we re-draw it across pages. To keep semantics tight we
-        // intentionally draw it once with clip-down-on-page-bottom and on the next page
-        // continue from the offset. We must be careful not to repeat the row's "header".
-
         for row in driver.rows {
             // 1) drain any pending continuation first
-            while let cont = pendingContinuationOf {
-                if topY - driver.bottomY() <= 2 {
-                    driver.endPage(pageNumber: pageNumber)
-                    pageNumber += 1
-                    driver.beginPage(pageNumber: pageNumber)
-                    topY = driver.topY(pageHasTitle: false)
-                    topY = driver.drawHeaderRow(atTopY: topY)
-                }
-                let res = driver.drawRowContinuation(cont,
-                                                    fromOffsetY: pendingContinuationOffsetY,
-                                                    atTopY: topY)
-                topY = res.newTopY
-                if res.done {
-                    pendingContinuationOf = nil
-                    pendingContinuationOffsetY = 0
-                } else {
-                    pendingContinuationOffsetY += (driver.topY(pageHasTitle: false) - driver.bottomY())
-                    driver.endPage(pageNumber: pageNumber)
-                    pageNumber += 1
-                    driver.beginPage(pageNumber: pageNumber)
-                    topY = driver.topY(pageHasTitle: false)
-                    topY = driver.drawHeaderRow(atTopY: topY)
-                }
-            }
+            drainPendingContinuation()
 
             // 2) Court change.
             //
@@ -739,47 +779,17 @@ private final class PagePrinter {
             }
 
             // 5) Draw the row.
-            //
-            // The continuation offset must be what was ACTUALLY drawn on this page, not a
-            // whole page's worth. A header or a section band above the row means less than
-            // a full page was available, and assuming a full page made the continuation
-            // start past the end of the row: text was skipped, and the leftover produced a
-            // page carrying nothing but column headers.
-            let consumedByRow = topY - driver.bottomY()
             let res = driver.drawRow(row, atTopY: topY, bandIndex: bandIndex)
             topY = res.newTopY
             bandIndex += 1
             if res.didSplit {
                 pendingContinuationOf = row
-                pendingContinuationOffsetY = consumedByRow
+                pendingContinuationOffsetY = res.nextOffsetY
             }
         }
 
         // Drain any final continuation.
-        while let cont = pendingContinuationOf {
-            // A page is started HERE, once, and only when there is no useful room left.
-            // The previous version also started one at the foot of the loop, so when the
-            // remainder happened to finish exactly on a boundary the document ended with a
-            // page containing column headers and nothing else.
-            if topY - driver.bottomY() < 24 {
-                driver.endPage(pageNumber: pageNumber)
-                pageNumber += 1
-                driver.beginPage(pageNumber: pageNumber)
-                topY = driver.topY(pageHasTitle: false)
-                topY = driver.drawHeaderRow(atTopY: topY)
-            }
-            let availableNow = topY - driver.bottomY()
-            let res = driver.drawRowContinuation(cont,
-                                                fromOffsetY: pendingContinuationOffsetY,
-                                                atTopY: topY)
-            topY = res.newTopY
-            if res.done {
-                pendingContinuationOf = nil
-                pendingContinuationOffsetY = 0
-            } else {
-                pendingContinuationOffsetY += availableNow
-            }
-        }
+        drainPendingContinuation()
 
         driver.endPage(pageNumber: pageNumber)
     }
