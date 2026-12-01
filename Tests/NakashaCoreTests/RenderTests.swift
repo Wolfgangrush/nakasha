@@ -60,6 +60,114 @@ final class RenderTests: XCTestCase {
                              "a cell taller than the page must paginate, never be clipped away")
     }
 
+    private func printablePageTexts(in doc: PDFDocument) -> [String] {
+        // Matches TableDriver's printable body band (below header row, above footer).
+        let marginX: CGFloat = 36
+        let marginTop: CGFloat = 36
+        let marginBottom: CGFloat = 36
+        let titleBlockHeight: CGFloat = 22 + 14 + 8
+        let headerRowHeight: CGFloat = 20
+        let bottomY = marginBottom + 14 + 4
+
+        return (0..<doc.pageCount).compactMap { index in
+            guard let page = doc.page(at: index) else { return nil }
+            let bounds = page.bounds(for: .mediaBox)
+            let topY = bounds.height - marginTop - (index == 0 ? titleBlockHeight : 0) - headerRowHeight
+            let printableRect = CGRect(x: marginX,
+                                       y: bottomY,
+                                       width: bounds.width - 2 * marginX,
+                                       height: max(0, topY - bottomY))
+            return page.selection(for: printableRect)?.string ?? ""
+        }
+    }
+
+    func testLongOfficeNotePaginatesEveryTokenInOrderOnce() throws {
+        let tokens = (1...260).map { String(format: "S%03d", $0) }
+        var row = sampleRows[0]
+        row.officeNote = tokens.map { "\($0) Office compliance note pending." }.joined(separator: " ")
+
+        let data = try renderer().renderData(rows: [row])
+        let doc = try XCTUnwrap(PDFDocument(data: data))
+        XCTAssertGreaterThan(doc.pageCount, 1, "a 260-sentence office note must span multiple pages")
+
+        let pageTexts = printablePageTexts(in: doc)
+        for (index, text) in pageTexts.enumerated() {
+            XCTAssertFalse(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                           "page \(index + 1) must not have a blank printable body")
+        }
+
+        let combined = pageTexts.joined(separator: "\n")
+        var cursor = combined.startIndex
+        for token in tokens {
+            let occurrences = combined.components(separatedBy: token).count - 1
+            XCTAssertEqual(occurrences, 1, "token \(token) must appear exactly once across all pages")
+            guard let range = combined.range(of: token, range: cursor..<combined.endIndex) else {
+                return XCTFail("token \(token) missing or out of order across paginated pages")
+            }
+            cursor = range.upperBound
+        }
+    }
+
+    func testOneLineRowDrawsAllColumns() throws {
+        let row = BoardRow(court: "COURT 1",
+                           serial: "42",
+                           caseNumber: "WP/101/2091",
+                           caseName: "ALPHA vs BETA",
+                           counsels: "A. B. COUNSEL",
+                           officeNote: "FOR ORDERS",
+                           section: "",
+                           category: "Civil",
+                           sourcePage: 1,
+                           matchedNames: ["A. B. Counsel"])
+        let data = try renderer().renderData(rows: [row])
+        let doc = try XCTUnwrap(PDFDocument(data: data))
+        let body = printablePageTexts(in: doc).joined(separator: "\n")
+
+        XCTAssertTrue(body.contains("COURT 1"), "Court column must be visible on a one-line row")
+        XCTAssertTrue(body.contains("42"), "Sr. column must be visible on a one-line row")
+        XCTAssertTrue(body.contains("WP/101/2091"), "Case No. column must be visible on a one-line row")
+        XCTAssertTrue(body.contains("ALPHA vs BETA"), "Case column must be visible on a one-line row")
+        XCTAssertTrue(body.contains("FOR ORDERS"), "Office note column must be visible on a one-line row")
+        XCTAssertTrue(body.contains("A. B. COUNSEL"), "Counsel column must be visible on a one-line row")
+    }
+
+    func testSixtyRowBoardPreservesCrossPageRowsAndOrder() throws {
+        let rows: [BoardRow] = (1...60).map { idx in
+            let tag = String(format: "ROW%02d", idx)
+            let courtNum = (idx - 1) / 12 + 1
+            var row = sampleRows[courtNum.isMultiple(of: 2) ? 1 : 0]
+            row.court = "COURT NO. \(courtNum) - HON'BLE JUSTICE TEST \(courtNum)"
+            row.serial = "\(idx)"
+            row.caseNumber = "WP/\(7000 + idx)/2091"
+            row.connectedCaseNumbers = []
+            row.officeNote = "\(tag)_HEAD For orders and compliance of office objection. "
+                + "Notice to respondent on merits and interim stay application. "
+                + "Matter adjourned for filing reply affidavit. \(tag)_TAIL"
+            return row
+        }
+
+        let data = try renderer().renderData(rows: rows)
+        let doc = try XCTUnwrap(PDFDocument(data: data))
+        XCTAssertGreaterThan(doc.pageCount, 2)
+
+        let combined = printablePageTexts(in: doc).joined(separator: "\n")
+        var cursor = combined.startIndex
+        for idx in 1...60 {
+            let tag = String(format: "ROW%02d", idx)
+            let caseNo = "WP/\(7000 + idx)/2091"
+            XCTAssertEqual(combined.components(separatedBy: caseNo).count - 1, 1,
+                           "\(caseNo) must appear exactly once")
+            for marker in ["\(tag)_HEAD", "\(tag)_TAIL"] {
+                let occurrences = combined.components(separatedBy: marker).count - 1
+                XCTAssertEqual(occurrences, 1, "\(marker) must appear exactly once")
+                guard let range = combined.range(of: marker, range: cursor..<combined.endIndex) else {
+                    return XCTFail("\(marker) missing or out of order")
+                }
+                cursor = range.upperBound
+            }
+        }
+    }
+
     func testWritesToDiskAtTheGivenURL() throws {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("board-test-\(ProcessInfo.processInfo.globallyUniqueString).pdf")
