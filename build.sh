@@ -18,7 +18,6 @@ MACOS_DIR="$CONTENTS/MacOS"
 RES_DIR="$CONTENTS/Resources"
 DMG_DIR="$HOME/Downloads/Dmgs"
 DMG_PATH="$DMG_DIR/NAKASHA-v$VERSION.dmg"
-DMG_STAGE="$BUILD_DIR/dmg-stage"
 
 # WHY A STAGE DIRECTORY OUTSIDE THE REPO — this is load-bearing. This repo lives under
 # ~/Desktop, which is served by a cloud file provider (iCloud Drive and OneDrive both sync
@@ -80,7 +79,7 @@ PLIST
 cp "$BIN_PATH" "$MACOS_DIR/$APP_NAME"
 chmod +x "$MACOS_DIR/$APP_NAME"
 
-if [[ -f "$RES_DIR/../../Resources/AppIcon.icns" || -f "$ROOT/Resources/AppIcon.icns" ]]; then
+if [[ -f "$ROOT/Resources/AppIcon.icns" ]]; then
   ICNS_SRC="$ROOT/Resources/AppIcon.icns"
   cp "$ICNS_SRC" "$RES_DIR/AppIcon.icns"
   echo "    icon:    copied AppIcon.icns"

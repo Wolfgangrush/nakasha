@@ -76,8 +76,13 @@ public struct BarBoardParser: BoardFormat {
         // furthest — a heading, a stray notice — and would push the edge past the text.
         var edgeVotes: [Int: Int] = [:]
         for line in lines {
-            guard let last = line.lastInkColumn, last < gutter.start,
-                  let first = line.firstInkColumn, first < continuationLimit else { continue }
+            guard !BoardText.isFurniture(line) else { continue }
+            let flat = BoardText.flat(line)
+            if BoardText.contains(BoardText.courtHead, flat)
+                || BoardText.contains(BoardText.coramContinuation, flat) { continue }
+            let leftSlice = line.slice(0, gutter.start)
+            guard let first = leftSlice.firstInkColumnOfString, first < continuationLimit,
+                  let last = leftSlice.lastInkColumnOfString else { continue }
             edgeVotes[last, default: 0] += 1
         }
         let fieldEdge = 1 + (edgeVotes.max { lhs, rhs in
@@ -140,10 +145,9 @@ public struct BarBoardParser: BoardFormat {
                 continue
             }
 
-            // --- connected matter (indented case number, still carries `#`) -------
-            if indent != nil, indent! > 0,
-               let m = BoardText.firstMatch(BoardText.indentedCase, left),
-               left.contains("#") {
+            // --- connected matter (indented case number) ---------------------------
+            if open != nil, let indent, indent > 0,
+               let m = BoardText.firstMatch(BoardText.indentedCase, left) {
                 open?.addConnected(m[2])
                 open?.appendRight(right)
                 continue
@@ -336,6 +340,14 @@ private struct OpenMatter {
 extension String {
     var firstInkColumnOfString: Int? {
         for (i, ch) in Array(self).enumerated() where ch != " " { return i }
+        return nil
+    }
+
+    var lastInkColumnOfString: Int? {
+        let chars = Array(self)
+        for i in stride(from: chars.count - 1, through: 0, by: -1) where chars[i] != " " {
+            return i
+        }
         return nil
     }
 }

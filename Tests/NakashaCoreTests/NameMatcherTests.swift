@@ -104,7 +104,14 @@ final class NameMatcherTests: XCTestCase {
         XCTAssertTrue(m.hits(in: "BALU S/O TESTMUKH").isEmpty,
                       "the name after S/O is the party's father, never the appearing advocate")
         XCTAssertTrue(m.hits(in: "SMT. RANI W/O TESTMUKH").isEmpty)
+        XCTAssertTrue(m.hits(in: "SMT. RANI DAUGHTER OF TESTMUKH").isEmpty,
+                      "the 12-character DAUGHTER OF prefix must still suppress party names")
         XCTAssertEqual(m.hits(in: "MR. R. V. TESTMUKH FOR R-1").count, 1)
+    }
+
+    func testTwoLetterSurnamesAreRetainedInLooseMatching() {
+        XCTAssertEqual(matcher("R. S. De").hits(in: "ADV. R. DE FOR PETITIONER").count, 1)
+        XCTAssertEqual(matcher("A. Li").hits(in: "ADV. LI FOR RESPONDENT").count, 1)
     }
 
     // MARK: - User input parsing

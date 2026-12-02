@@ -82,7 +82,7 @@ public struct NameMatcher: Sendable {
             .components(separatedBy: CharacterSet(charactersIn: ". ,\t\u{00A0}"))
             .filter { !$0.isEmpty }
         let significant = tokens.filter {
-            $0.count >= 3 && !noiseTokens.contains($0.uppercased())
+            $0.count >= 2 && !noiseTokens.contains($0.uppercased())
         }
         guard !significant.isEmpty else {
             // Nothing but initials. Fall back to the strict regex rather than returning
@@ -172,7 +172,7 @@ public struct NameMatcher: Sendable {
             for pattern in patterns {
                 pattern.enumerateMatches(in: text, options: [], range: full) { match, _, _ in
                     guard let range = match?.range else { return }
-                    let lookBehindStart = max(0, range.location - 10)
+                    let lookBehindStart = max(0, range.location - 32)
                     let before = ns.substring(with: NSRange(location: lookBehindStart,
                                                             length: range.location - lookBehindStart))
                     let beforeRange = NSRange(location: 0, length: (before as NSString).length)

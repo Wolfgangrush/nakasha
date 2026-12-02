@@ -243,7 +243,7 @@ everything you find by eye. It is an assistant to that reading, not a replacemen
 
 ## Building it yourself
 
-Requires macOS 13 or later and Apple's command line tools.
+Requires macOS 13 or later. `swift build` and `./build.sh` require Apple's command line tools; running `swift test` requires full Xcode (for XCTest).
 
 ```
 swift build -c release      # build it

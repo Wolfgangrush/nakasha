@@ -36,41 +36,82 @@ public enum BoardMerger {
             return boards.flatMap { $0.rows.filter { $0.isMeaningful } }
         }
 
-        var order: [String] = []
-        var byKey: [String: BoardRow] = [:]
-        var sourceOfKey: [String: Int] = [:]
+        var rows: [BoardRow] = []
+        var indicesByCase: [String: [Int]] = [:]
 
-        for (boardIndex, board) in boards.enumerated() {
-            for row in board.rows where row.isMeaningful {
+        for board in boards {
+            let meaningful = board.rows.filter { $0.isMeaningful }
+            var pairedTarget = [Int?](repeating: nil, count: meaningful.count)
+            var usedExisting = Set<Int>()
+
+            // Pass 1: match incoming rows against existing unpaired rows with a matching court.
+            for (i, row) in meaningful.enumerated() {
                 let caseKey = normalise(row.caseNumber)
-
-                guard let existing = byKey[caseKey] else {
-                    order.append(caseKey)
-                    byKey[caseKey] = row
-                    sourceOfKey[caseKey] = boardIndex
-                    continue
+                guard let candidates = indicesByCase[caseKey] else { continue }
+                if let targetIdx = candidates.first(where: {
+                    !usedExisting.contains($0) && courtsMatch(rows[$0].court, row.court)
+                }) {
+                    pairedTarget[i] = targetIdx
+                    usedExisting.insert(targetIdx)
                 }
+            }
 
-                if sourceOfKey[caseKey] != boardIndex {
-                    // A DIFFERENT source carrying the same matter: this is the repair.
-                    var updated = existing
-                    merge(row, into: &updated)
-                    byKey[caseKey] = updated
-                    continue
+            // Pass 2: pair remaining incoming rows at most once against remaining unpaired
+            // existing rows from earlier sources when their courts are compatible (e.g.
+            // bar board "REGISTRAR" vs causelist "COURT NO. A", or blank court fields).
+            for (i, row) in meaningful.enumerated() where pairedTarget[i] == nil {
+                let caseKey = normalise(row.caseNumber)
+                guard let candidates = indicesByCase[caseKey] else { continue }
+                if let targetIdx = candidates.first(where: {
+                    !usedExisting.contains($0) && courtsCompatible(rows[$0].court, row.court)
+                }) {
+                    pairedTarget[i] = targetIdx
+                    usedExisting.insert(targetIdx)
                 }
+            }
 
-                // The SAME source, carrying this case number a second time. That is a
-                // second LISTING, not a duplicate: the matter is called before two courts
-                // on one day, which is what a part-heard day looks like. Collapsing them
-                // hides one of the two places the advocate has to be, so it stays its own
-                // row.
-                let listingKey = caseKey + "#" + String(order.count)
-                order.append(listingKey)
-                byKey[listingKey] = row
-                sourceOfKey[listingKey] = boardIndex
+            for (i, row) in meaningful.enumerated() {
+                if let targetIdx = pairedTarget[i] {
+                    merge(row, into: &rows[targetIdx])
+                } else {
+                    let newIdx = rows.count
+                    rows.append(row)
+                    indicesByCase[normalise(row.caseNumber), default: []].append(newIdx)
+                }
             }
         }
-        return order.compactMap { byKey[$0] }
+        return rows
+    }
+
+    private static let courtTokenRegex = try! NSRegularExpression(
+        pattern: "\\bCOURT(?:\\s+NO\\.?)?\\s+([A-Z0-9]+)\\b",
+        options: [.caseInsensitive]
+    )
+
+    private static func normaliseCourt(_ court: String) -> String {
+        BoardText.collapse(court).uppercased()
+    }
+
+    private static func courtIdentifier(_ normalisedCourt: String) -> String? {
+        BoardText.firstMatch(courtTokenRegex, normalisedCourt)?[1]
+    }
+
+    private static func courtsMatch(_ a: String, _ b: String) -> Bool {
+        let na = normaliseCourt(a)
+        let nb = normaliseCourt(b)
+        guard !na.isEmpty, !nb.isEmpty else { return false }
+        if na == nb || na.contains(nb) || nb.contains(na) { return true }
+        if let ca = courtIdentifier(na), let cb = courtIdentifier(nb) { return ca == cb }
+        return false
+    }
+
+    private static func courtsCompatible(_ a: String, _ b: String) -> Bool {
+        let na = normaliseCourt(a)
+        let nb = normaliseCourt(b)
+        if na.isEmpty || nb.isEmpty { return true }
+        if courtsMatch(a, b) { return true }
+        if let ca = courtIdentifier(na), let cb = courtIdentifier(nb) { return ca == cb }
+        return true
     }
 
     /// Case numbers are printed inconsistently across registries — `WP/7117/2091`,
@@ -95,6 +136,7 @@ public enum BoardMerger {
         row.court = row.court.isEmpty ? incoming.court : row.court
         row.serial = row.serial.isEmpty ? incoming.serial : row.serial
         row.section = row.section.isEmpty ? incoming.section : row.section
+        if row.sourceIndex == nil { row.sourceIndex = incoming.sourceIndex }
 
         // Both sources' notes are kept. A registry objection and a bar purpose line are
         // different facts about the same matter; dropping either loses information the

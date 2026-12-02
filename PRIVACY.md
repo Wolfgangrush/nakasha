@@ -51,8 +51,9 @@ next time the app launches.
 ## Verifying the claim
 
 You do not have to take this document on trust. The full source is in
-the public repository. The shipped binary is ad-hoc signed but
-unmodified; you can inspect it with `nm` and `otool` to confirm that no
+the public repository. The shipped binary is signed with an Apple
+Developer ID and notarised (with the notarisation ticket stapled) and
+is unmodified; you can inspect it with `nm` and `otool` to confirm that no
 network symbols are linked. The `entitlements.plist` in the repository
 grants only `app-sandbox` and `files.user-selected.read-write`. The
 absence of any `network.*` entitlement is what makes "no network"

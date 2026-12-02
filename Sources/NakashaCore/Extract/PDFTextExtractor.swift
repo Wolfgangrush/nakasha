@@ -135,29 +135,36 @@ public enum PDFTextExtractor {
     }
 
     /// Brings a glyph rect from rotated page space into upright page space (origin bottom-left).
-    /// PDFPage.rotation is the angle (CCW) applied to the page; we invert it.
-    private static func transform(rect: CGRect, rotation: Int, page: CGRect) -> CGRect {
-        switch rotation {
+    /// PDFPage.rotation is the clockwise rotation (0/90/180/270) applied when displaying the page;
+    /// this converts unrotated media-box glyph bounds into upright page coordinates.
+    static func transform(rect: CGRect, rotation: Int, page: CGRect) -> CGRect {
+        let normRotation = ((rotation % 360) + 360) % 360
+        switch normRotation {
         case 0:
-            return rect
+            return CGRect(x: rect.minX - page.minX,
+                          y: rect.minY - page.minY,
+                          width: rect.width,
+                          height: rect.height)
         case 90:
-            // Rotated 90 CCW in display; undo by swapping x/y around the media box.
-            return CGRect(x: rect.minY,
-                           y: page.height - rect.maxX,
-                           width: rect.height,
-                           height: rect.width)
+            return CGRect(x: rect.minY - page.minY,
+                          y: page.maxX - rect.maxX,
+                          width: rect.height,
+                          height: rect.width)
         case 180:
-            return CGRect(x: page.width - rect.maxX,
-                          y: page.height - rect.maxY,
+            return CGRect(x: page.maxX - rect.maxX,
+                          y: page.maxY - rect.maxY,
                           width: rect.width,
                           height: rect.height)
         case 270:
-            return CGRect(x: page.width - rect.maxY,
-                          y: rect.minX,
+            return CGRect(x: page.maxY - rect.maxY,
+                          y: rect.minX - page.minX,
                           width: rect.height,
                           height: rect.width)
         default:
-            return rect
+            return CGRect(x: rect.minX - page.minX,
+                          y: rect.minY - page.minY,
+                          width: rect.width,
+                          height: rect.height)
         }
     }
 }

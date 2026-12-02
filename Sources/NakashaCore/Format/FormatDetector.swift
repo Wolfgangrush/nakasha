@@ -57,10 +57,17 @@ public struct GenericBoardParser: BoardFormat {
 
         var openRow: BoardRow?
 
-        // Primary gutter is computed once per window and reused, instead of
-        // re-deriving on every continuation line.
-        var windowMarker = -1
-        var cachedGutterCut = 70
+        // Detect gutter from matter rows only so full-width notices and office notes
+        // never paper over the channel and force an oversized fallback cut.
+        let matterLines = lines.filter {
+            BoardText.contains(BoardText.itemRow, $0.text)
+                || BoardText.contains(BoardText.indentedCase, $0.text)
+        }
+        let bodyLines = lines.filter { ($0.firstInkColumn ?? 0) > 4 && !BoardText.isFurniture($0) }
+        let detectedGutter = ColumnDetector.primaryGutter(in: matterLines)
+            ?? ColumnDetector.primaryGutter(in: bodyLines)
+        let fallbackCut = max(1, Int(Double(lines.map(\.width).max() ?? 80) * 0.55))
+        let cut = detectedGutter?.start ?? fallbackCut
 
         func flush() {
             if var row = openRow {
@@ -74,7 +81,7 @@ public struct GenericBoardParser: BoardFormat {
             openRow = nil
         }
 
-        for (idx, line) in lines.enumerated() {
+        for line in lines {
             if BoardText.isFurniture(line) { continue }
 
             let t = line.trimmed
@@ -96,7 +103,10 @@ public struct GenericBoardParser: BoardFormat {
             }
 
             // New item row.
-            if let m = BoardText.firstMatch(BoardText.itemRow, line.text) {
+            let nsLine = line.text as NSString
+            if let m = BoardText.firstMatch(BoardText.itemRow, line.text),
+               let fullMatch = BoardText.itemRow.firstMatch(in: line.text, options: [],
+                                                            range: NSRange(location: 0, length: nsLine.length)) {
                 flush()
                 var row = BoardRow()
                 row.court = currentCourt
@@ -105,10 +115,8 @@ public struct GenericBoardParser: BoardFormat {
                 row.caseNumber = BoardText.collapse(m[3])
                 row.sourcePage = line.page
 
-                let cut = gutterCut(for: lines, idx: idx,
-                                    windowMarker: &windowMarker,
-                                    cached: &cachedGutterCut)
-                let left = line.slice(0, cut)
+                let caseEnd = fullMatch.range.location + fullMatch.range.length
+                let left = caseEnd < cut ? line.slice(caseEnd, cut) : ""
                 let right = line.slice(cut, nil)
                 let collapsedLeft = BoardText.collapse(left)
                 let collapsedRight = BoardText.collapse(right)
@@ -125,19 +133,22 @@ public struct GenericBoardParser: BoardFormat {
 
             // Indented case row (no item number — common when the matter
             // continues from a prior page).
-            if let m = BoardText.firstMatch(BoardText.indentedCase, line.text) {
+            if let m = BoardText.firstMatch(BoardText.indentedCase, line.text),
+               let fullMatch = BoardText.indentedCase.firstMatch(in: line.text, options: [],
+                                                                 range: NSRange(location: 0, length: nsLine.length)) {
                 flush()
                 var row = BoardRow()
                 row.court = currentCourt
                 row.section = currentSection
                 row.caseNumber = BoardText.collapse(m[2])
                 row.sourcePage = line.page
-                let cut = gutterCut(for: lines, idx: idx,
-                                    windowMarker: &windowMarker,
-                                    cached: &cachedGutterCut)
-                let left = line.slice(0, cut)
+
+                let caseEnd = fullMatch.range.location + fullMatch.range.length
+                let left = caseEnd < cut ? line.slice(caseEnd, cut) : ""
                 let right = line.slice(cut, nil)
-                row.caseName = BoardText.collapse(left)
+                let collapsedLeft = BoardText.collapse(left)
+                let (pet, resp) = splitAtVS(collapsedLeft)
+                row.caseName = resp.map { "\(pet) vs \($0)" } ?? collapsedLeft
                 row.counsels = BoardText.collapse(right)
                 if let cat = BoardText.firstMatch(BoardText.category, line.text) {
                     row.category = cat[1]
@@ -162,10 +173,7 @@ public struct GenericBoardParser: BoardFormat {
                             row.officeNote = BoardText.collapse(row.officeNote)
                         }
                     } else {
-                        // Continuation. Use the cached gutter to pick a side.
-                        let cut = gutterCut(for: lines, idx: idx,
-                                            windowMarker: &windowMarker,
-                                            cached: &cachedGutterCut)
+                        // Continuation. Use the isolated gutter to pick a side.
                         if first < cut {
                             row.caseName = BoardText.collapse([row.caseName, t].filter { !$0.isEmpty }.joined(separator: " "))
                             let (pet, resp) = splitAtVS(row.caseName)
@@ -186,24 +194,6 @@ public struct GenericBoardParser: BoardFormat {
     }
 
     // MARK: - Helpers
-
-    /// Window the gutter lookup so we don't recompute for every line in a long
-    /// matter. The marker stores the lower bound of the last window we computed.
-    private func gutterCut(for lines: [LayoutLine], idx: Int,
-                           windowMarker: inout Int, cached: inout Int) -> Int {
-        if idx - windowMarker >= 8 || windowMarker < 0 {
-            let primary = ColumnDetector.primaryGutter(in: linesForContext(lines, idx: idx))
-            cached = primary?.start ?? 70
-            windowMarker = idx
-        }
-        return cached
-    }
-
-    private func linesForContext(_ lines: [LayoutLine], idx: Int) -> [LayoutLine] {
-        let lo = max(0, idx - 5)
-        let hi = min(lines.count, idx + 6)
-        return Array(lines[lo..<hi])
-    }
 
     private func isLikelySectionHeader(_ line: LayoutLine) -> Bool {
         let t = line.trimmed

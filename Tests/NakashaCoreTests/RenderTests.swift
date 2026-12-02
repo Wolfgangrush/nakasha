@@ -54,10 +54,21 @@ final class RenderTests: XCTestCase {
         var row = sampleRows[0]
         row.officeNote = String(repeating: "ORDERS TO FILE CIVIL APPLICATION WITH CORRECT "
                                          + "AND DETAILED ADDRESS OF RESPONDENT NO. 4. ",
-                                count: 120)
+                                count: 120) + "TAIL_MARKER_END"
         let data = try renderer().renderData(rows: [row])
         XCTAssertGreaterThan(data.count, 2000,
                              "a cell taller than the page must paginate, never be clipped away")
+        let doc = try XCTUnwrap(PDFDocument(data: data))
+        XCTAssertGreaterThan(doc.pageCount, 1)
+        let pageTexts = printablePageTexts(in: doc)
+        XCTAssertTrue(pageTexts.first?.contains("ORDERS TO FILE") == true)
+        XCTAssertTrue(pageTexts.last?.contains("TAIL_MARKER_END") == true,
+                      "end of split office note must render on the final page")
+        for i in 0..<doc.pageCount {
+            let pageString = doc.page(at: i)?.string ?? ""
+            XCTAssertTrue(pageString.contains("Page \(i + 1) of \(doc.pageCount)"),
+                          "footer on page \(i + 1) must match actual page count \(doc.pageCount)")
+        }
     }
 
     private func printablePageTexts(in doc: PDFDocument) -> [String] {
@@ -105,6 +116,11 @@ final class RenderTests: XCTestCase {
                 return XCTFail("token \(token) missing or out of order across paginated pages")
             }
             cursor = range.upperBound
+        }
+        for i in 0..<doc.pageCount {
+            let pageString = doc.page(at: i)?.string ?? ""
+            XCTAssertTrue(pageString.contains("Page \(i + 1) of \(doc.pageCount)"),
+                          "footer on page \(i + 1) must report \(doc.pageCount) total pages")
         }
     }
 
@@ -166,6 +182,11 @@ final class RenderTests: XCTestCase {
                 cursor = range.upperBound
             }
         }
+        for i in 0..<doc.pageCount {
+            let pageString = doc.page(at: i)?.string ?? ""
+            XCTAssertTrue(pageString.contains("Page \(i + 1) of \(doc.pageCount)"),
+                          "footer on page \(i + 1) must report \(doc.pageCount) total pages")
+        }
     }
 
     func testWritesToDiskAtTheGivenURL() throws {
@@ -217,6 +238,26 @@ final class RenderTests: XCTestCase {
                 return XCTFail("column '\(column)' missing or out of order in: \(header)")
             }
             cursor = r.upperBound
+        }
+    }
+
+    func testManyCourtChangesKeepAccuratePageCountFooter() throws {
+        let rows: [BoardRow] = (1...60).map { idx in
+            var row = sampleRows[idx.isMultiple(of: 2) ? 1 : 0]
+            row.court = "COURT NO. \(idx) - HON'BLE JUSTICE COURT \(idx)"
+            row.serial = "\(idx)"
+            row.caseNumber = "WP/\(8000 + idx)/2091"
+            row.connectedCaseNumbers = []
+            row.section = ""
+            return row
+        }
+        let data = try renderer().renderData(rows: rows)
+        let doc = try XCTUnwrap(PDFDocument(data: data))
+        XCTAssertGreaterThan(doc.pageCount, 1)
+        for i in 0..<doc.pageCount {
+            let pageString = doc.page(at: i)?.string ?? ""
+            XCTAssertTrue(pageString.contains("Page \(i + 1) of \(doc.pageCount)"),
+                          "footer on page \(i + 1) must match actual page count \(doc.pageCount), got: \(pageString)")
         }
     }
 

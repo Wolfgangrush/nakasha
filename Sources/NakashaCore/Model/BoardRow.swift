@@ -63,6 +63,10 @@ public struct BoardRow: Equatable, Codable, Sendable {
     /// File name only, never the full path: paths leak the user's disk layout.
     public var sourceFile: String
 
+    /// Zero-based index of the input file in the current run. In-memory provenance so
+    /// two loaded PDFs with the same basename resolve unambiguously on click-through.
+    public var sourceIndex: Int?
+
     /// Position in the result set. Part of `id` only; never displayed, never exported.
     ///
     /// Without it, two connected matters under one court on one page — both carrying an
@@ -84,6 +88,7 @@ public struct BoardRow: Equatable, Codable, Sendable {
                 matchedNames: [String] = [],
                 matchedOutsideCounselColumn: Bool = false,
                 sourceFile: String = "",
+                sourceIndex: Int? = nil,
                 ordinal: Int = 0) {
         self.court = court
         self.serial = serial
@@ -98,6 +103,7 @@ public struct BoardRow: Equatable, Codable, Sendable {
         self.matchedNames = matchedNames
         self.matchedOutsideCounselColumn = matchedOutsideCounselColumn
         self.sourceFile = sourceFile
+        self.sourceIndex = sourceIndex
         self.ordinal = ordinal
     }
 

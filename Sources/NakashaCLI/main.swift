@@ -66,11 +66,11 @@ func parseArgs(_ argv: [String]) -> CLIOptions {
 
 func printUsage() {
     let usage = """
-    boardparser --names <file-or-inline> [--pdf-out out.pdf] [--csv-out out.csv]
+    nakasha-cli --names <file-or-inline> [--pdf-out out.pdf] [--csv-out out.csv]
                 [--no-serial] [--no-sections] <input1.pdf> [input2.pdf ...]
 
       --names      Either a path to a UTF-8 text file (one name per line), or a literal
-                   semicolon/comma separated list. With no --names, no filtering.
+                   comma-separated list (use ';' within a name for strict aliases). With no --names, no filtering.
       --pdf-out    Write the matched PDF to this path.
       --csv-out    Write the matched CSV to this path.
       --dump-lines <n>  Print the raw layout grid for the first n lines and stop.
@@ -93,9 +93,9 @@ func resolveNames(_ raw: String) -> String {
             return s
         }
     }
-    // Normalize inline separators to newlines so NameMatcher sees one name per line.
-    let normalized = raw.replacingOccurrences(of: ";", with: "\n")
-                       .replacingOccurrences(of: ",", with: "\n")
+    // Normalize comma separators to newlines so NameMatcher sees one entry per line,
+    // while preserving ';' within a line for strict alias matching.
+    let normalized = raw.replacingOccurrences(of: ",", with: "\n")
     return normalized
 }
 
@@ -187,7 +187,7 @@ func run(_ opts: CLIOptions) -> Int {
     }
     if let out = opts.csvOut {
         do {
-            try BoardService().writeCSV(result, to: URL(fileURLWithPath: out))
+            try BoardService().writeCSV(result, to: URL(fileURLWithPath: out), includeSerial: opts.showSerial)
             print("CSV written: \(out)")
         } catch {
             FileHandle.standardError.write(Data("CSV write failed: \(error.localizedDescription)\n".utf8))
@@ -195,8 +195,9 @@ func run(_ opts: CLIOptions) -> Int {
         }
     }
 
-    // Exit 2 if every input failed to produce rows AND there were warnings for each.
-    if !result.boards.isEmpty && result.boards.allSatisfy({ $0.rows.isEmpty }) && result.warnings.count == result.boards.count {
+    // Exit 2 if all inputs failed to open or failed to produce rows with warnings.
+    if (result.boards.isEmpty && !result.warnings.isEmpty)
+        || (!result.boards.isEmpty && result.boards.allSatisfy({ $0.rows.isEmpty }) && !result.warnings.isEmpty) {
         return 2
     }
     return 0

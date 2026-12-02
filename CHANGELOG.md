@@ -19,11 +19,11 @@ based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Per-matter matching that records which of the advocate's names caused
   each row to be included.
 - Output PDF containing only the advocate's matters, formatted as a
-  six-column table: Name of Court, Sr., Number, Name of Case, Name of
-  the counsels, Office note given.
+  six-column table: Name of Court, Sr., Number, Name of Case, Office
+  note given, Name of the counsels.
 - Saved advocate name list, persisted in macOS user defaults and
   editable in the UI.
-- Universal build (arm64 + x86_64) with ad-hoc codesigning.
+- Universal build (arm64 + x86_64), Developer ID signed and notarised.
 - DMG distributable with an `/Applications` symlink for drag-and-drop
   install.
 

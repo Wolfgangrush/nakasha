@@ -303,6 +303,8 @@ final class AppModel: ObservableObject {
     /// Boards from the last run. Cached because re-deriving them meant re-extracting and
     /// re-parsing every PDF on each save — 87 pages of work to fill in a subtitle.
     private var cachedBoards: [ParsedBoard] = []
+    private var fileIDs: [URL: UUID] = [:]
+    private var lastRunFileIDs: [UUID] = []
     private var shownURL: URL?
     private var jumpNonce = 0
 
@@ -337,29 +339,56 @@ final class AppModel: ObservableObject {
 
     private func add(urls: [URL]) {
         var seen = Set(pdfs.map(\.standardizedFileURL))
-        for u in urls where seen.insert(u.standardizedFileURL).inserted { pdfs.append(u) }
+        for u in urls where seen.insert(u.standardizedFileURL).inserted {
+            pdfs.append(u)
+            let key = u.standardizedFileURL
+            if fileIDs[key] == nil {
+                fileIDs[key] = UUID()
+            }
+        }
         if shownURL == nil, let first = pdfs.first { show(url: first) }
+    }
+
+    private func fileID(for url: URL) -> UUID {
+        let key = url.standardizedFileURL
+        if let existing = fileIDs[key] { return existing }
+        let created = UUID()
+        fileIDs[key] = created
+        return created
     }
 
     /// Drops every loaded board. The obvious recovery when the wrong file was
     /// opened, and the reason it is on the File menu as well as the pane.
     func removeAll() {
         pdfs.removeAll()
+        fileIDs.removeAll()
+        lastRunFileIDs.removeAll()
         shownURL = nil
         pdfDocument = nil
         rows = []
+        cachedBoards = []
         summaryLine = nil
         warnings = []
         hasRun = false
+        jumpTarget = nil
+        pdfSearchText = ""
     }
 
     func remove(url: URL) {
         pdfs.removeAll { $0 == url }
+        fileIDs.removeValue(forKey: url.standardizedFileURL)
+        lastRunFileIDs.removeAll()
         if shownURL == url {
             shownURL = nil
             pdfDocument = nil
             if let next = pdfs.first { show(url: next) }
         }
+        rows = []
+        cachedBoards = []
+        warnings = []
+        summaryLine = nil
+        hasRun = false
+        jumpTarget = nil
     }
 
     func isShowing(_ url: URL) -> Bool { shownURL == url }
@@ -376,6 +405,7 @@ final class AppModel: ObservableObject {
         guard !pdfs.isEmpty, !isRunning else { return }
         defaults.set(watchedNamesText, forKey: Keys.names)
 
+        let runIDs = pdfs.map { fileID(for: $0) }
         let input = BoardService.Input(pdfURLs: pdfs,
                                        watchedNamesText: watchedNamesText,
                                        boardDate: Self.todayString())
@@ -394,6 +424,7 @@ final class AppModel: ObservableObject {
                 switch outcome {
                 case .success(let r):
                     self.cachedBoards = r.boards
+                    self.lastRunFileIDs = runIDs
                     // Everything arrives kept. The advocate removes; they should never have
                     // to tick a hundred boxes to get the list they asked for.
                     self.rows = r.rows.map { ResultRow(id: $0.id, row: $0, keep: true) }
@@ -404,6 +435,8 @@ final class AppModel: ObservableObject {
                         self.alertMessage = "No board could be read. See the warnings below."
                     }
                 case .failure(let err):
+                    self.cachedBoards = []
+                    self.lastRunFileIDs = []
                     self.rows = []
                     self.summaryLine = "Could not read the board."
                     self.alertMessage = err.localizedDescription
@@ -417,7 +450,13 @@ final class AppModel: ObservableObject {
         // Open the document the row actually came from. With two boards loaded, jumping in
         // whichever PDF happens to be on screen would show a different matter at the same
         // page number, which reads as the app being wrong.
-        if let owner = pdfs.first(where: { $0.lastPathComponent == row.sourceFile }) {
+        if let idx = row.sourceIndex,
+           lastRunFileIDs.indices.contains(idx) {
+            let targetID = lastRunFileIDs[idx]
+            if let owner = pdfs.first(where: { fileIDs[$0.standardizedFileURL] == targetID }) {
+                show(url: owner)
+            }
+        } else if let owner = pdfs.first(where: { $0.lastPathComponent == row.sourceFile }) {
             show(url: owner)
         }
         jumpNonce += 1

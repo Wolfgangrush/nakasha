@@ -52,9 +52,17 @@ struct ResultsTable: View {
                     headerRow(widths: widths)
                     ScrollView {
                         LazyVStack(spacing: rowSpacing) {
-                            ForEach(rows.indices, id: \.self) { idx in
-                                rowView(idx: idx, widths: widths)
-                                    .background(rowBackground(idx: idx))
+                            ForEach($rows) { $element in
+                                ResultRowView(
+                                    element: $element,
+                                    widths: widths,
+                                    textSize: textSize,
+                                    onReveal: onReveal,
+                                    onDelete: { id in
+                                        rows.removeAll { $0.id == id }
+                                    }
+                                )
+                                .background(rowBackground(id: element.id))
                                 Divider()
                             }
                         }
@@ -114,29 +122,31 @@ struct ResultsTable: View {
 
     // MARK: - Rows
 
-    private func rowBackground(idx: Int) -> some View {
+    private func rowBackground(id: String) -> some View {
         // Faint zebra striping so the eye can track a row horizontally across
         // six columns without losing place. Bound to odd index only.
-        Theme.accent.opacity(idx.isMultiple(of: 2) ? 0.0 : 0.035)
+        let idx = rows.firstIndex(where: { $0.id == id }) ?? 0
+        return Theme.accent.opacity(idx.isMultiple(of: 2) ? 0.0 : 0.035)
     }
+}
 
-    private func rowView(idx: Int, widths: [CGFloat]) -> some View {
-        // Pull the binding once so the closure captures a stable reference;
-        // rebinding $rows[idx] inside the body is fine but reads poorly.
-        let element = rows[idx]
-        let keepBinding = Binding<Bool>(
-            get: { self.rows[idx].keep },
-            set: { self.rows[idx].keep = $0 }
-        )
-        let deleteAction: () -> Void = {
-            guard self.rows.indices.contains(idx) else { return }
-            self.rows.remove(at: idx)
-        }
+private struct ResultRowView: View {
+    @Binding var element: ResultRow
+    let widths: [CGFloat]
+    let textSize: Double
+    let onReveal: (BoardRow) -> Void
+    let onDelete: (String) -> Void
 
-        return HStack(spacing: 0) {
+    @State private var isHovered = false
+
+    private let checkboxWidth: CGFloat = 42
+    private let deleteWidth: CGFloat = 54
+
+    var body: some View {
+        HStack(spacing: 0) {
             // KEEP checkbox — read by the export pipeline. Individual rows
             // must be toggleable without rebuilding the whole list.
-            Toggle("", isOn: keepBinding)
+            Toggle("", isOn: $element.keep)
                 .labelsHidden()
                 .toggleStyle(.checkbox)
                 .frame(width: checkboxWidth, alignment: .center)
@@ -164,7 +174,9 @@ struct ResultsTable: View {
             // DELETE. Deliberately NOT quiet: this is the control the whole
             // prune-what-is-not-yours workflow depends on, and a grey glyph that
             // only appears on hover is a control the advocate cannot find.
-            Button(action: deleteAction) {
+            Button {
+                onDelete(element.id)
+            } label: {
                 Image(systemName: "trash")
                     .imageScale(.medium)
                     .foregroundStyle(Color.red.opacity(0.85))
@@ -177,16 +189,23 @@ struct ResultsTable: View {
         .onHover { hovering in
             // Hover highlight must not rely on system accent colour alone —
             // advocates using grayscale printing need to see the hit area.
+            isHovered = hovering
             if hovering {
-                NSCursor.pointingHand.push()
+                NSCursor.pointingHand.set()
             } else {
-                NSCursor.pop()
+                NSCursor.arrow.set()
+            }
+        }
+        .onDisappear {
+            if isHovered {
+                isHovered = false
+                NSCursor.arrow.set()
             }
         }
         .background(
             // Light hover wash so the click target is visible without
             // competing with the row's zebra background.
-            Color.accentColor.opacity(0.06)
+            isHovered ? Color.accentColor.opacity(0.06) : Color.clear
         )
         // Pruned rows stay visible at reduced opacity with the Party struck
         // through: the advocate is still finishing their scan, and a row

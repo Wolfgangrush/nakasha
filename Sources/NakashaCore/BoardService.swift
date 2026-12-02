@@ -62,7 +62,7 @@ public struct BoardService {
         var boards: [ParsedBoard] = []
         var warnings: [String] = []
 
-        for url in input.pdfURLs {
+        for (urlIndex, url) in input.pdfURLs.enumerated() {
             do {
                 let extracted = try PDFTextExtractor.pages(of: url)
 
@@ -83,12 +83,19 @@ public struct BoardService {
                     page.lines.map { LayoutLine(text: $0.text, page: page.number, y: $0.y) }
                 }
                 var parsed = FormatDetector.parse(lines: lines, sourceName: url.lastPathComponent)
+                if parsed.formatName == GenericBoardParser().name {
+                    warnings.append(
+                        "\(url.lastPathComponent): This board is not in the two known formats. "
+                        + "Results may be incomplete. Please verify every row."
+                    )
+                }
                 // Stamp provenance now, while we still know which file these rows came from.
                 // The click-through needs it to open the right document.
                 let name = url.lastPathComponent
                 parsed.rows = parsed.rows.map { row -> BoardRow in
                     var copy = row
                     copy.sourceFile = name
+                    copy.sourceIndex = urlIndex
                     return copy
                 }
                 boards.append(parsed)
@@ -133,8 +140,8 @@ public struct BoardService {
         try renderer.render(rows: result.rows, to: url)
     }
 
-    public func writeCSV(_ result: Result, to url: URL) throws {
-        try CSVExporter.write(rows: result.rows, to: url, includeSerial: true)
+    public func writeCSV(_ result: Result, to url: URL, includeSerial: Bool = true) throws {
+        try CSVExporter.write(rows: result.rows, to: url, includeSerial: includeSerial)
     }
 
     // MARK: - Helpers

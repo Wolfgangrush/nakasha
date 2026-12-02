@@ -48,6 +48,51 @@ final class FalsifierTests: XCTestCase {
                        "and the repair still happens: the truncated reading is completed")
     }
 
+    func testTwoListingsInSecondBoardSurviveEvenWhenFirstBoardHasOne() {
+        let first = ParsedBoard(formatName: "bar", rows: [
+            BoardRow(court: "COURT NO. A", caseNumber: "WP/9/2026", counsels: "VERNEKA"),
+        ])
+        let second = ParsedBoard(formatName: "hc", rows: [
+            BoardRow(court: "COURT NO. A", caseNumber: "WP/9/2026",
+                     counsels: "ANANTRAO VITHALRAO VERNEKAR"),
+            BoardRow(court: "COURT NO. B", caseNumber: "WP/9/2026",
+                     counsels: "ANANTRAO VITHALRAO VERNEKAR"),
+        ])
+        let merged = BoardMerger.merge([first, second])
+        XCTAssertEqual(merged.count, 2, "both court listings must survive regardless of source order")
+        XCTAssertEqual(merged.map(\.court), ["COURT NO. A", "COURT NO. B"])
+        XCTAssertEqual(merged[0].counsels, "ANANTRAO VITHALRAO VERNEKAR")
+    }
+
+    func testReverseOrderMultiCourtListingsPreserveAndRepairByCourt() {
+        let first = ParsedBoard(formatName: "bar", rows: [
+            BoardRow(court: "COURT NO. A", caseNumber: "WP/9/2026", counsels: "VERNEKA"),
+        ])
+        let second = ParsedBoard(formatName: "hc", rows: [
+            BoardRow(court: "COURT NO. B", caseNumber: "WP/9/2026", counsels: "COUNSEL B"),
+            BoardRow(court: "COURT NO. A", caseNumber: "WP/9/2026",
+                     counsels: "ANANTRAO VITHALRAO VERNEKAR"),
+        ])
+        let merged = BoardMerger.merge([first, second])
+        XCTAssertEqual(merged.count, 2)
+        XCTAssertEqual(merged[0].court, "COURT NO. A")
+        XCTAssertEqual(merged[0].counsels, "ANANTRAO VITHALRAO VERNEKAR")
+        XCTAssertEqual(merged[1].court, "COURT NO. B")
+        XCTAssertEqual(merged[1].counsels, "COUNSEL B")
+
+        let twoInFirst = ParsedBoard(formatName: "bar", rows: [
+            BoardRow(court: "COURT NO. A", caseNumber: "WP/9/2026", counsels: "SHORT A"),
+            BoardRow(court: "COURT NO. B", caseNumber: "WP/9/2026", counsels: "SHORT B"),
+        ])
+        let onlyBInSecond = ParsedBoard(formatName: "hc", rows: [
+            BoardRow(court: "COURT NO. B", caseNumber: "WP/9/2026", counsels: "FULL COUNSEL FOR B"),
+        ])
+        let repaired = BoardMerger.merge([twoInFirst, onlyBInSecond])
+        XCTAssertEqual(repaired.count, 2)
+        XCTAssertEqual(repaired[0].counsels, "SHORT A")
+        XCTAssertEqual(repaired[1].counsels, "FULL COUNSEL FOR B")
+    }
+
     // MARK: - Route 2: the view layer drops a row with a duplicate identity
 
     /// Two connected matters under one court on one page both carry an empty serial and the

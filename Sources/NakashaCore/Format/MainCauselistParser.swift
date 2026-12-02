@@ -58,6 +58,7 @@ public struct MainCauselistParser: BoardFormat {
         var section = ""
         var open: Matter?
         var pendingWith = false
+        var inWithIndentedBlock = false
 
         func courtLabel() -> String {
             let joined = coram.joined(separator: " AND ")
@@ -102,6 +103,7 @@ public struct MainCauselistParser: BoardFormat {
                 coram = []
                 section = ""
                 pendingWith = false
+                inWithIndentedBlock = false
                 continue
             }
 
@@ -114,6 +116,8 @@ public struct MainCauselistParser: BoardFormat {
                 if let m = BoardText.firstMatch(BoardText.justice, flat), m.count > 1 {
                     flush()
                     coram.append(BoardText.collapse(m[1]))
+                    pendingWith = false
+                    inWithIndentedBlock = false
                     continue
                 }
             }
@@ -121,7 +125,10 @@ public struct MainCauselistParser: BoardFormat {
             // 3. Furniture / page footer.
             if BoardText.isFurniture(line) { continue }
             let flatUp = flat.uppercased()
-            if flatUp.contains("CAUSELIST COURT NO") && flatUp.contains("HIGH COURT") {
+            let hasCauselist = flatUp.contains("CAUSELIST") || flatUp.contains("CAUSE LIST")
+            let hasCourtOrHC = flatUp.contains("HIGH COURT")
+                || flatUp.range(of: #"\bCOURT\s+NO\.?"#, options: .regularExpression) != nil
+            if hasCauselist && hasCourtOrHC {
                 continue
             }
 
@@ -140,21 +147,24 @@ public struct MainCauselistParser: BoardFormat {
                 flush()
                 let serial = m[2]
                 let caseNo = m[3].uppercased()
-                var mtr = Matter(serial: serial, caseNumber: caseNo, page: line.page, wasWith: pendingWith)
+                let attachWith = pendingWith && !inWithIndentedBlock
+                var mtr = Matter(serial: serial, caseNumber: caseNo, page: line.page, wasWith: attachWith)
                 pendingWith = false
+                inWithIndentedBlock = false
                 mtr.absorb(line, anchors: anchors)
                 open = mtr
                 continue
             }
 
             // 7. WITH-linked indented case.
-            if pendingWith && indent > anchors.item,
+            if (pendingWith || inWithIndentedBlock) && indent > anchors.item,
                let m = BoardText.firstMatch(BoardText.indentedCase, line.text),
                m.count > 2 {
                 flush()
                 let caseNo = m[2].uppercased()
                 var mtr = Matter(serial: "", caseNumber: caseNo, page: line.page, wasWith: true)
                 pendingWith = false
+                inWithIndentedBlock = true
                 mtr.absorb(line, anchors: anchors)
                 open = mtr
                 continue
@@ -191,9 +201,12 @@ public struct MainCauselistParser: BoardFormat {
                         if flatUp == "WITH" {
                             flush()
                             pendingWith = true
+                            inWithIndentedBlock = false
                         } else {
                             flush()
                             section = BoardText.collapse(flat)
+                            pendingWith = false
+                            inWithIndentedBlock = false
                         }
                         continue
                     }

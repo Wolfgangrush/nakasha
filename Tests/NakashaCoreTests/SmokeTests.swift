@@ -1,2 +1,1 @@
-import XCTest
-final class SmokeTests: XCTestCase { func testNothing() {} }
+// Empty test class removed; real coverage lives in dedicated test files.

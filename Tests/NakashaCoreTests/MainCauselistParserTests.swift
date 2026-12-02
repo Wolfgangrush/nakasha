@@ -128,4 +128,52 @@ final class MainCauselistParserTests: XCTestCase {
     func testEmptyDocumentIsHandledWithoutCrashing() {
         XCTAssertTrue(MainCauselistParser().parse(lines: [], sourceName: "e").rows.isEmpty)
     }
+
+    func testMultipleWITHIndentedCasesAttachAndStopAtNextNumberedMatter() {
+        let text = """
+                                  DAILY MAIN CAUSELIST
+                                       COURT NO. A
+        1   WP/101/2091        ALPHA PET                  C. ONE           C. TWO
+            [Civil]            VS
+                               BETA RESP
+        FOR ADMISSION.
+                                          WITH
+            WP/102/2091        GAMMA PET                  C. THREE         C. FOUR
+            [Civil]            VS
+                               DELTA RESP
+            WP/103/2091        EPSILON PET                C. FIVE          C. SIX
+            [Civil]            VS
+                               ZETA RESP
+        2   WP/104/2091        NEXT MATTER                C. SEVEN         C. EIGHT
+            [Civil]            VS
+                               OTHER RESP
+        FOR ORDERS.
+        """
+        let lines = LayoutGrid.lines(fromPlainText: text)
+        let board = MainCauselistParser().parse(lines: lines, sourceName: "synthetic")
+        XCTAssertEqual(board.rows.map(\.caseNumber), ["WP/101/2091", "WP/104/2091"])
+        XCTAssertEqual(board.rows[0].connectedCaseNumbers, ["WP/102/2091", "WP/103/2091"])
+        XCTAssertFalse(board.rows[0].caseName.contains("EPSILON"))
+    }
+
+    func testVariantCauselistFootersAreNotAbsorbedIntoOfficeNote() {
+        let text = """
+                                  DAILY MAIN CAUSELIST
+                                       COURT NO. A
+        1   WP/101/2091        ALPHA PET                  C. ONE           C. TWO
+            [Civil]            VS
+                               BETA RESP
+        FOR ADMISSION.
+        DAILY MAIN CAUSE LIST COURT NO. A - HIGH COURT OF EXAMPLE - 2 -
+        DAILY MAIN CAUSE LIST COURT NO. 3 - 17/07/2091
+        2   WP/104/2091        NEXT MATTER                C. SEVEN         C. EIGHT
+            [Civil]            VS
+                               OTHER RESP
+        FOR ORDERS.
+        """
+        let lines = LayoutGrid.lines(fromPlainText: text)
+        let board = MainCauselistParser().parse(lines: lines, sourceName: "synthetic")
+        XCTAssertEqual(board.rows.count, 2)
+        XCTAssertEqual(board.rows[0].officeNote, "FOR ADMISSION.")
+    }
 }

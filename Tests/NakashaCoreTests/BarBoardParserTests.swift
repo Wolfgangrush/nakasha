@@ -114,4 +114,42 @@ final class BarBoardParserTests: XCTestCase {
         let b = BarBoardParser().parse(lines: [], sourceName: "empty")
         XCTAssertTrue(b.rows.isEmpty)
     }
+
+    func testFieldEdgeStillResolvesWhenWrappedLinesHaveRightColumnCounsel() {
+        let text = """
+                     DAILY BOARD                FOR: 17.07.2091 (Friday)
+                          IN THE COURT OF HON'BLE SHRI JUSTICE YASH G. THIRDNAME
+        1    WP/7078/2091 TOVA S/O NUK # FALIKAR PRAB       RAVIPOVE R. FAKEPRE MEPILOP A.
+             :ORDERS TO SUPPLY RPAD R.NO.1(c) AND COR       DUMMYPANDE D.R. NOTREAL #
+             RECT DETAILED ADDRESS OF RESPONDENT NO.2       SOME COUNSEL LINE
+             . (FRESH)
+        2    WP/7079/2091 ALPHA BETA # GAMMA DELTA  :       COUNSEL ONE #
+             ORDERS ON CAW NO 1004/2091 FOR STAY.(FR)       COUNSEL TWO
+             . (FRESH)
+        """
+        let lines = LayoutGrid.lines(fromPlainText: text)
+        let board = BarBoardParser().parse(lines: lines, sourceName: "synthetic")
+        XCTAssertEqual(board.rows.count, 2)
+        XCTAssertTrue(board.rows[0].caseName.contains("FALIKAR PRAB"),
+                      "parties must not be truncated by short trailing lines, got: \(board.rows[0].caseName)")
+        XCTAssertTrue(board.rows[0].officeNote.contains("CORRECT DETAILED ADDRESS"),
+                      "wrapped note must rejoin cleanly across box edge, got: \(board.rows[0].officeNote)")
+    }
+
+    func testConnectedMatterWithoutHashOrWrappedHashLinksWithoutLeakingIntoNote() {
+        let text = """
+                     DAILY BOARD                FOR: 17.07.2091 (Friday)
+                          IN THE COURT OF HON'BLE SHRI JUSTICE YASH G. THIRDNAME
+        1    WP/7117/2091 R RUMEDOLI # THE SUB-DIVI:O       BADAM SAKUTU TESTWALA
+             RDERS ON CAW NO 1004/2091 FOR STAY.            SAMPLEKAR #
+             CAW/7055/2091 PETITIONER NAME WRAPPED          COUNSEL ONE #
+             # RESPONDENT NAME
+             APPA/7066/2091 NO HASH AT ALL                  COUNSEL TWO
+        """
+        let lines = LayoutGrid.lines(fromPlainText: text)
+        let board = BarBoardParser().parse(lines: lines, sourceName: "synthetic")
+        XCTAssertEqual(board.rows.count, 1)
+        XCTAssertEqual(board.rows[0].connectedCaseNumbers, ["CAW/7055/2091", "APPA/7066/2091"])
+        XCTAssertEqual(board.rows[0].officeNote, "ORDERS ON CAW NO 1004/2091 FOR STAY.")
+    }
 }

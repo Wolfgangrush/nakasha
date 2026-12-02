@@ -389,65 +389,8 @@ private final class TableDriver {
         return drawRowChunk(row, fromOffsetY: offsetY, atTopY: topY, bandIndex: nil)
     }
 
-    private struct WrappedCellLayout {
-        let lines: [CTLine]
-        let origins: [CGPoint]
-        let lineBounds: [(top: CGFloat, baseline: CGFloat, bottom: CGFloat)]
-        var maxBottom: CGFloat { lineBounds.last?.bottom ?? 0 }
-    }
-
-    private func layoutWrappedCell(text: String, width: CGFloat, alignment: CTTextAlignment) -> WrappedCellLayout {
-        guard !text.isEmpty, width > 1 else {
-            return WrappedCellLayout(lines: [], origins: [], lineBounds: [])
-        }
-        let attr = NSMutableAttributedString(string: text)
-        attr.addAttribute(kCTFontAttributeName as NSAttributedString.Key, value: bodyFont,
-                          range: NSRange(location: 0, length: attr.length))
-        attr.addAttribute(kCTForegroundColorAttributeName as NSAttributedString.Key, value: CGColor.black,
-                          range: NSRange(location: 0, length: attr.length))
-        let para = NSMutableParagraphStyle()
-        para.alignment = nsAlignment(alignment)
-        para.lineBreakMode = .byWordWrapping
-        attr.addAttribute(kCTParagraphStyleAttributeName as NSAttributedString.Key,
-                          value: para, range: NSRange(location: 0, length: attr.length))
-
-        let framesetter = CTFramesetterCreateWithAttributedString(attr)
-        let constraint = CGSize(width: width, height: .greatestFiniteMagnitude)
-        let suggested = CTFramesetterSuggestFrameSizeWithConstraints(
-            framesetter, CFRangeMake(0, 0), nil, constraint, nil
-        )
-        let layoutHeight = ceil(suggested.height) + 4
-        let path = CGPath(rect: CGRect(x: 0, y: 0, width: width, height: layoutHeight), transform: nil)
-        let frame = CTFramesetterCreateFrame(framesetter, CFRangeMake(0, 0), path, nil)
-
-        guard let lines = CTFrameGetLines(frame) as? [CTLine], !lines.isEmpty else {
-            return WrappedCellLayout(lines: [], origins: [], lineBounds: [])
-        }
-        var origins = [CGPoint](repeating: .zero, count: lines.count)
-        CTFrameGetLineOrigins(frame, CFRangeMake(0, 0), &origins)
-
-        var bounds: [(top: CGFloat, baseline: CGFloat, bottom: CGFloat)] = []
-        bounds.reserveCapacity(lines.count)
-        for i in 0..<lines.count {
-            var ascent: CGFloat = 0
-            var descent: CGFloat = 0
-            var leading: CGFloat = 0
-            CTLineGetTypographicBounds(lines[i], &ascent, &descent, &leading)
-            let baseline = layoutHeight - origins[i].y
-            bounds.append((top: baseline - ascent, baseline: baseline, bottom: baseline + descent))
-        }
-        // CoreText can place the first line's baseline slightly higher than `ascent`
-        // (e.g. via origin rounding), making its top negative. Shift bounds down so
-        // the first line sits at offset >= 0 inside the cell clip rect and is never skipped.
-        let topShift = max(0, -(bounds.map(\.top).min() ?? 0))
-        if topShift > 0 {
-            for i in 0..<bounds.count {
-                bounds[i].top += topShift
-                bounds[i].baseline += topShift
-                bounds[i].bottom += topShift
-            }
-        }
-        return WrappedCellLayout(lines: lines, origins: origins, lineBounds: bounds)
+    private func layoutWrappedCell(text: String, width: CGFloat, alignment: CTTextAlignment) -> RowChunkLayout.WrappedCellLayout {
+        RowChunkLayout.layoutWrappedCell(text: text, bodyFont: bodyFont, width: width, alignment: alignment)
     }
 
     private func drawRowChunk(_ row: BoardRow,
@@ -463,56 +406,18 @@ private final class TableDriver {
                               alignment: $0.spec.align)
         }
 
+        let plan = RowChunkLayout.planChunk(layouts: layouts,
+                                            fromOffsetY: offsetY,
+                                            available: available,
+                                            cellPaddingY: cellPaddingY,
+                                            rowHeight: offsetY == 0
+                                                ? computeRowHeight(row: row, cols: cols, maxHeight: .greatestFiniteMagnitude)
+                                                : 0)
+        let boxHeight = plan.boxHeight
+        let cutoff = plan.cutoff
+        let done = plan.done
+        let nextOffsetY = plan.nextOffsetY
         let eps: CGFloat = 0.01
-        let maxTextBottom = layouts.map(\.maxBottom).max() ?? 0
-        let maxBottomInText = offsetY + max(0, available - cellPaddingY)
-
-        let boxHeight: CGFloat
-        let cutoff: CGFloat?
-        let done: Bool
-        let nextOffsetY: CGFloat
-
-        let rowHeight = offsetY == 0
-            ? computeRowHeight(row: row, cols: cols, maxHeight: .greatestFiniteMagnitude)
-            : 0
-
-        if offsetY == 0 && rowHeight <= available {
-            boxHeight = rowHeight
-            cutoff = nil
-            done = true
-            nextOffsetY = 0
-        } else if maxTextBottom <= maxBottomInText {
-            let remainingText = max(0, maxTextBottom - offsetY)
-            boxHeight = min(available, max(18, remainingText + 2 * cellPaddingY))
-            cutoff = nil
-            done = true
-            nextOffsetY = 0
-        } else {
-            var minOverflowTop: CGFloat? = nil
-            for layout in layouts {
-                for b in layout.lineBounds where b.top >= offsetY - eps {
-                    if b.bottom > maxBottomInText {
-                        minOverflowTop = min(minOverflowTop ?? b.top, b.top)
-                        break
-                    }
-                }
-            }
-            var resolvedCutoff = minOverflowTop ?? maxTextBottom
-            if resolvedCutoff <= offsetY + eps {
-                // Ensure forward progress if available space is shorter than a single line.
-                var forcedBottom: CGFloat = offsetY + 1
-                for layout in layouts {
-                    if let b = layout.lineBounds.first(where: { $0.top >= offsetY - eps }) {
-                        forcedBottom = max(forcedBottom, b.bottom)
-                    }
-                }
-                resolvedCutoff = forcedBottom
-            }
-            boxHeight = available
-            cutoff = resolvedCutoff
-            done = false
-            nextOffsetY = resolvedCutoff
-        }
 
         // Alternating row shading (clipped to this page's boxHeight)
         if let bandIndex = bandIndex, bandIndex % 2 == 0 {
@@ -797,6 +702,111 @@ private final class PagePrinter {
 
 // MARK: - Estimator (pass 1)
 
+private enum RowChunkLayout {
+    struct WrappedCellLayout {
+        let lines: [CTLine]
+        let origins: [CGPoint]
+        let lineBounds: [(top: CGFloat, baseline: CGFloat, bottom: CGFloat)]
+        var maxBottom: CGFloat { lineBounds.last?.bottom ?? 0 }
+    }
+
+    static func layoutWrappedCell(text: String,
+                                  bodyFont: CTFont,
+                                  width: CGFloat,
+                                  alignment: CTTextAlignment) -> WrappedCellLayout {
+        guard !text.isEmpty, width > 1 else {
+            return WrappedCellLayout(lines: [], origins: [], lineBounds: [])
+        }
+        let attr = NSMutableAttributedString(string: text)
+        attr.addAttribute(kCTFontAttributeName as NSAttributedString.Key, value: bodyFont,
+                          range: NSRange(location: 0, length: attr.length))
+        attr.addAttribute(kCTForegroundColorAttributeName as NSAttributedString.Key, value: CGColor.black,
+                          range: NSRange(location: 0, length: attr.length))
+        let para = NSMutableParagraphStyle()
+        para.alignment = nsAlignment(alignment)
+        para.lineBreakMode = .byWordWrapping
+        attr.addAttribute(kCTParagraphStyleAttributeName as NSAttributedString.Key,
+                          value: para, range: NSRange(location: 0, length: attr.length))
+
+        let framesetter = CTFramesetterCreateWithAttributedString(attr)
+        let constraint = CGSize(width: width, height: .greatestFiniteMagnitude)
+        let suggested = CTFramesetterSuggestFrameSizeWithConstraints(
+            framesetter, CFRangeMake(0, 0), nil, constraint, nil
+        )
+        let layoutHeight = ceil(suggested.height) + 4
+        let path = CGPath(rect: CGRect(x: 0, y: 0, width: width, height: layoutHeight), transform: nil)
+        let frame = CTFramesetterCreateFrame(framesetter, CFRangeMake(0, 0), path, nil)
+
+        guard let lines = CTFrameGetLines(frame) as? [CTLine], !lines.isEmpty else {
+            return WrappedCellLayout(lines: [], origins: [], lineBounds: [])
+        }
+        var origins = [CGPoint](repeating: .zero, count: lines.count)
+        CTFrameGetLineOrigins(frame, CFRangeMake(0, 0), &origins)
+
+        var bounds: [(top: CGFloat, baseline: CGFloat, bottom: CGFloat)] = []
+        bounds.reserveCapacity(lines.count)
+        for i in 0..<lines.count {
+            var ascent: CGFloat = 0
+            var descent: CGFloat = 0
+            var leading: CGFloat = 0
+            CTLineGetTypographicBounds(lines[i], &ascent, &descent, &leading)
+            let baseline = layoutHeight - origins[i].y
+            bounds.append((top: baseline - ascent, baseline: baseline, bottom: baseline + descent))
+        }
+        // CoreText can place the first line's baseline slightly higher than `ascent`
+        // (e.g. via origin rounding), making its top negative. Shift bounds down so
+        // the first line sits at offset >= 0 inside the cell clip rect and is never skipped.
+        let topShift = max(0, -(bounds.map(\.top).min() ?? 0))
+        if topShift > 0 {
+            for i in 0..<bounds.count {
+                bounds[i].top += topShift
+                bounds[i].baseline += topShift
+                bounds[i].bottom += topShift
+            }
+        }
+        return WrappedCellLayout(lines: lines, origins: origins, lineBounds: bounds)
+    }
+
+    static func planChunk(layouts: [WrappedCellLayout],
+                          fromOffsetY offsetY: CGFloat,
+                          available: CGFloat,
+                          cellPaddingY: CGFloat,
+                          rowHeight: CGFloat) -> (boxHeight: CGFloat, cutoff: CGFloat?, done: Bool, nextOffsetY: CGFloat) {
+        let eps: CGFloat = 0.01
+        let maxTextBottom = layouts.map(\.maxBottom).max() ?? 0
+        let maxBottomInText = offsetY + max(0, available - cellPaddingY)
+
+        if offsetY == 0 && rowHeight <= available {
+            return (rowHeight, nil, true, 0)
+        } else if maxTextBottom <= maxBottomInText {
+            let remainingText = max(0, maxTextBottom - offsetY)
+            let boxHeight = min(available, max(18, remainingText + 2 * cellPaddingY))
+            return (boxHeight, nil, true, 0)
+        } else {
+            var minOverflowTop: CGFloat? = nil
+            for layout in layouts {
+                for b in layout.lineBounds where b.top >= offsetY - eps {
+                    if b.bottom > maxBottomInText {
+                        minOverflowTop = min(minOverflowTop ?? b.top, b.top)
+                        break
+                    }
+                }
+            }
+            var resolvedCutoff = minOverflowTop ?? maxTextBottom
+            if resolvedCutoff <= offsetY + eps {
+                var forcedBottom: CGFloat = offsetY + 1
+                for layout in layouts {
+                    if let b = layout.lineBounds.first(where: { $0.top >= offsetY - eps }) {
+                        forcedBottom = max(forcedBottom, b.bottom)
+                    }
+                }
+                resolvedCutoff = forcedBottom
+            }
+            return (available, resolvedCutoff, false, resolvedCutoff)
+        }
+    }
+}
+
 /// Computes total page count by simulating layout decisions without touching CG.
 private final class PageEstimator {
     let rows: [BoardRow]
@@ -907,67 +917,81 @@ private final class PageEstimator {
         if rows.isEmpty { return 1 }
         let cols = columnWidths()
         var pages = 1
-        var hasTitle = true
-        var topY = printableTop(hasTitle)
-        topY -= headerRowHeight  // initial header on page 1
+        var topY = printableTop(true) - headerRowHeight  // initial header on page 1
         var lastCourt: String? = nil
         var lastSection: String? = nil
+        var pendingRow: BoardRow? = nil
+        var pendingLayouts: [RowChunkLayout.WrappedCellLayout] = []
+        var pendingOffsetY: CGFloat = 0
 
-        func ensureRoom(_ needed: CGFloat) {
-            if topY - printableBottom() < needed {
-                pages += 1
-                hasTitle = false
-                topY = printableTop(false)
-                topY -= headerRowHeight
+        func startNewPage() {
+            pages += 1
+            topY = printableTop(false) - headerRowHeight
+        }
+
+        func drainPendingContinuation() {
+            while pendingRow != nil {
+                if topY - printableBottom() < 24 {
+                    startNewPage()
+                }
+                let res = RowChunkLayout.planChunk(layouts: pendingLayouts,
+                                                   fromOffsetY: pendingOffsetY,
+                                                   available: topY - printableBottom(),
+                                                   cellPaddingY: cellPaddingY,
+                                                   rowHeight: 0)
+                topY -= res.boxHeight
+                if res.done {
+                    pendingRow = nil
+                    pendingLayouts = []
+                    pendingOffsetY = 0
+                } else {
+                    pendingOffsetY = res.nextOffsetY
+                }
             }
         }
 
         for row in rows {
+            drainPendingContinuation()
+
             if row.court != lastCourt {
-                ensureRoom(courtBandHeight + headerRowHeight)
-                topY -= courtBandHeight
-                topY -= headerRowHeight
                 lastCourt = row.court
                 lastSection = nil
             }
             if options.showSection && row.section != lastSection {
+                if topY - printableBottom() < sectionBandHeight + headerRowHeight {
+                    startNewPage()
+                }
                 if !row.section.isEmpty {
-                    ensureRoom(sectionBandHeight + headerRowHeight)
                     topY -= sectionBandHeight
                 }
                 lastSection = row.section
             }
 
+            if topY - printableBottom() < headerRowHeight + 18 {
+                startNewPage()
+            }
+
+            let layouts = cols.map {
+                RowChunkLayout.layoutWrappedCell(text: cellText($0.spec, row),
+                                                 bodyFont: bodyFont,
+                                                 width: $0.width - 2 * cellPaddingX,
+                                                 alignment: $0.spec.align)
+            }
             let h = rowHeight(row, cols: cols)
-            if h <= topY - printableBottom() {
-                topY -= h
-            } else {
-                // Split across pages.
-                var remaining = h
-                var firstChunk = topY - printableBottom()
-                if firstChunk <= 0 {
-                    pages += 1
-                    hasTitle = false
-                    topY = printableTop(false)
-                    topY -= headerRowHeight
-                    firstChunk = topY - printableBottom()
-                }
-                remaining -= firstChunk
-                while remaining > 0 {
-                    pages += 1
-                    hasTitle = false
-                    topY = printableTop(false)
-                    topY -= headerRowHeight
-                    let chunk = topY - printableBottom()
-                    if remaining <= chunk {
-                        topY -= remaining
-                        remaining = 0
-                    } else {
-                        remaining -= chunk
-                    }
-                }
+            let res = RowChunkLayout.planChunk(layouts: layouts,
+                                               fromOffsetY: 0,
+                                               available: topY - printableBottom(),
+                                               cellPaddingY: cellPaddingY,
+                                               rowHeight: h)
+            topY -= res.boxHeight
+            if !res.done {
+                pendingRow = row
+                pendingLayouts = layouts
+                pendingOffsetY = res.nextOffsetY
             }
         }
+
+        drainPendingContinuation()
         return pages
     }
 }
