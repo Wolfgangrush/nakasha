@@ -260,7 +260,8 @@ There is also a command-line version, useful for checking a board without openin
 
 ```
 nakasha-cli --names names.txt board.pdf
-nakasha-cli --dump-lines 40 board.pdf     # for calibrating a board it reads badly
+nakasha-cli --dump-lines 40 board.pdf        # masked layout grid (safe to share) for calibrating a board
+nakasha-cli --dump-lines 40 --raw board.pdf  # unmasked text (keep private)
 ```
 
 ---

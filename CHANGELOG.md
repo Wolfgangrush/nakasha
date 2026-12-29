@@ -3,6 +3,14 @@
 All notable changes to NAKASHA are recorded here. The format is
 based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Changed
+- `nakasha-cli --dump-lines` now masks every letter as `x` and every digit as `9`
+  (preserving spaces, separators, and column positions) so calibration dumps do not
+  expose party or advocate names. Pass `--raw` with `--dump-lines` to print the
+  unmasked board text (with the stderr warning).
+
 ## [0.1.0] - Initial release
 
 ### Added
