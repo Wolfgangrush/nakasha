@@ -119,13 +119,13 @@ final class NameMatcherTests: XCTestCase {
     func testAliasesAfterSemicolonAndCommentsIgnored() {
         let entries = NameMatcher.entries(fromUserText: """
         # my chamber
-        A. S. Tarkel; Tarkel A S; ASK
+        A. S. Tarkel; Tarkel A S; AST
 
         Neelam Vankole
         """)
         XCTAssertEqual(entries.count, 2)
         XCTAssertEqual(entries[0].display, "A. S. Tarkel")
-        XCTAssertEqual(entries[0].aliases, ["A. S. Tarkel", "Tarkel A S", "ASK"],
+        XCTAssertEqual(entries[0].aliases, ["A. S. Tarkel", "Tarkel A S", "AST"],
                        "the display name must always be searchable too")
         XCTAssertEqual(entries[1].display, "Neelam Vankole")
     }
