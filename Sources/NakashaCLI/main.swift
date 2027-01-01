@@ -13,6 +13,7 @@ struct CLIOptions {
     var showSection: Bool = true
     var inputs: [String] = []
     var dumpLines: Int = 0
+    var raw: Bool = false
 }
 
 func parseArgs(_ argv: [String]) -> CLIOptions {
@@ -45,6 +46,8 @@ func parseArgs(_ argv: [String]) -> CLIOptions {
             // in its own output and only the geometry shows why.
             if i + 1 < argv.count, let n = Int(argv[i + 1]) { o.dumpLines = n; i += 1 }
             else { o.dumpLines = 40 }
+        case "--raw":
+            o.raw = true
         case "--no-serial":
             o.showSerial = false
         case "--no-sections":
@@ -67,14 +70,16 @@ func parseArgs(_ argv: [String]) -> CLIOptions {
 func printUsage() {
     let usage = """
     nakasha-cli --names <file-or-inline> [--pdf-out out.pdf] [--csv-out out.csv]
-                [--no-serial] [--no-sections] <input1.pdf> [input2.pdf ...]
+                [--dump-lines <n> [--raw]] [--no-serial] [--no-sections]
+                <input1.pdf> [input2.pdf ...]
 
       --names      Either a path to a UTF-8 text file (one name per line), or a literal
                    comma-separated list (use ';' within a name for strict aliases). With no --names, no filtering.
       --pdf-out    Write the matched PDF to this path.
       --csv-out    Write the matched CSV to this path.
-      --dump-lines <n>  Print the raw layout grid for the first n lines and stop.
-                   Use it to calibrate a court format that comes out mis-sliced.
+      --dump-lines <n>  Print the masked layout grid (letters as x, digits as 9) for the
+                   first n lines and stop. Use it to calibrate a court format safely.
+      --raw        With --dump-lines, print unmasked board text (includes party and advocate names).
       --no-serial  Omit the serial column in the PDF.
       --no-sections  Omit board sections in the PDF.
 
@@ -106,6 +111,11 @@ func todayString() -> String {
 }
 
 func run(_ opts: CLIOptions) -> Int {
+    if opts.raw && opts.dumpLines <= 0 {
+        FileHandle.standardError.write(Data(
+            "warning: --raw has no effect without --dump-lines; ignored.\n".utf8))
+    }
+
     if opts.inputs.isEmpty {
         FileHandle.standardError.write(Data("Error: no input PDFs supplied.\n".utf8))
         return 1
@@ -120,14 +130,16 @@ func run(_ opts: CLIOptions) -> Int {
                 print("could not read \(path)")
                 continue
             }
-            // CSO audit 2026-08-16, finding #9: this prints the board verbatim, names and
-            // all. A user diagnosing a mis-parse could paste it into a public bug report and
-            // publish litigant data. Warn on stderr, where it will not pollute piped output.
-            FileHandle.standardError.write(Data(
-                "warning: this prints the board's raw text, including party and advocate names.\n"
-                .utf8))
-            FileHandle.standardError.write(Data(
-                "         Do not paste it into a public bug report.\n".utf8))
+            if opts.raw {
+                // CSO audit 2026-08-16, finding #9: --raw prints the board verbatim, names and
+                // all. A user diagnosing a mis-parse could paste it into a public bug report and
+                // publish litigant data. Warn on stderr, where it will not pollute piped output.
+                FileHandle.standardError.write(Data(
+                    "warning: this prints the board's raw text, including party and advocate names.\n"
+                    .utf8))
+                FileHandle.standardError.write(Data(
+                    "         Do not paste it into a public bug report.\n".utf8))
+            }
             print("== \(url.lastPathComponent): \(lines.count) layout lines ==")
             let resolved = Anchors(for: lines)
             print("RESOLVED ANCHORS item=\(resolved.item) case=\(resolved.caseNumber) "
@@ -140,7 +152,8 @@ func run(_ opts: CLIOptions) -> Int {
                              line.page,
                              line.firstInkColumn ?? -1,
                              starts.map(String.init).joined(separator: ",")))
-                print("      |\(line.text)|")
+                let displayText = opts.raw ? line.text : LayoutMask.mask(line.text)
+                print("      |\(displayText)|")
             }
         }
         return 0
